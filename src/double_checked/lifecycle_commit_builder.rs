@@ -91,12 +91,22 @@ impl<P, C> LifecycleCommitBuilder<P, C> {
     /// # Errors
     ///
     /// This method only stores `rollback`; an error returned when rollback
-    /// later runs is preserved in [`crate::FinalizationOutcome::Failed`].
+    /// later runs is preserved in
+    /// [`crate::CapturedFinalizationOutcome::Failed`] by
+    /// [`crate::LifecycleDclExecutor::run_with_token_catching`] (and in
+    /// [`crate::FinalizationOutcome::Failed`] by the non-catching methods).
+    /// On the non-catching panic-triggered cleanup path of
+    /// [`crate::LifecycleDclExecutor::run_with_token`], rollback errors are
+    /// discarded while the original locked-phase panic resumes.
     ///
     /// # Panics
     ///
-    /// This method does not invoke `rollback`. Panic behavior is selected at
-    /// execution time by calling `run` or `run_catching`.
+    /// This method does not invoke `rollback`. A rollback panic during normal
+    /// finalization propagates from `run_with_token`; a rollback panic during
+    /// panic-triggered cleanup in `run_with_token` is discarded so the
+    /// original locked-phase panic resumes. Use
+    /// [`crate::LifecycleDclExecutor::run_with_token_catching`] to capture
+    /// rollback panics in [`crate::CapturedFinalizationOutcome::Failed`].
     ///
     /// # Synchronization
     ///

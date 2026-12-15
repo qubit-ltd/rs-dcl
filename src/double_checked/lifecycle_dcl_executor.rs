@@ -197,9 +197,18 @@ impl<P, C> LifecycleDclExecutor<P, C> {
     ///
     /// # Panics
     ///
-    /// Propagates panics from the predicate, prepare callback, task, lock, and
-    /// lifecycle finalization callbacks. Panics from the locked phase are
-    /// resumed after rollback cleanup.
+    /// Panics from the first condition check, `prepare`, `commit`, and a
+    /// normal (non-panic-triggered) `rollback` propagate directly. A panic
+    /// during the locked phase (lock acquisition, the second condition check,
+    /// task execution, lock release, or unstarted task cleanup after the
+    /// second check rejects) triggers rollback with
+    /// [`RollbackCause::Panicked`] only while unwinding is enabled
+    /// (`panic = "unwind"`); after cleanup, the original panic resumes.
+    /// Errors or panics from that panic-triggered rollback, and a panic while
+    /// dropping its token, are silently discarded so they cannot replace the
+    /// original panic. With `panic = "abort"`, unwind-based rollback does not
+    /// run. Use [`Self::run_catching`] or [`Self::run_with_token_catching`]
+    /// when both the original panic and rollback outcome must be observed.
     #[inline]
     pub fn run<L, R, E, F>(&self, lock: &L, task: F) -> LifecycleOutcome<R, E, C>
     where
@@ -240,9 +249,18 @@ impl<P, C> LifecycleDclExecutor<P, C> {
     ///
     /// # Panics
     ///
-    /// Propagates panics from the predicate, prepare callback, task, lock, and
-    /// lifecycle finalization callbacks. A locked-phase panic is resumed after
-    /// rollback cleanup.
+    /// Panics from the first condition check, `prepare`, `commit`, and a
+    /// normal (non-panic-triggered) `rollback` propagate directly. A panic
+    /// during the locked phase (lock acquisition, the second condition check,
+    /// task execution, lock release, or unstarted task cleanup after the
+    /// second check rejects) triggers rollback with
+    /// [`RollbackCause::Panicked`] only while unwinding is enabled
+    /// (`panic = "unwind"`); after cleanup, the original panic resumes.
+    /// Errors or panics from that panic-triggered rollback, and a panic while
+    /// dropping its token, are silently discarded so they cannot replace the
+    /// original panic. With `panic = "abort"`, unwind-based rollback does not
+    /// run. Use [`Self::run_catching`] or [`Self::run_with_token_catching`]
+    /// when both the original panic and rollback outcome must be observed.
     #[inline]
     pub fn run_with_token<L, R, E, F>(&self, lock: &L, task: F) -> LifecycleOutcome<R, E, C>
     where
@@ -277,7 +295,12 @@ impl<P, C> LifecycleDclExecutor<P, C> {
     /// condition rejects and dropping the unexecuted task panics,
     /// `ExecutionPanicked` retains `TaskCleanup` metadata and the prepared
     /// token follows rollback. `TaskCleanupPanicked` remains limited to an
-    /// initial rejection before a token exists.
+    /// initial rejection before a token exists. Any failure or panic before
+    /// the task starts (the first condition check, `prepare`, lock
+    /// acquisition, the second condition check, or lock release) takes
+    /// precedence over a panic while dropping the unstarted task. A
+    /// lock-release panic also takes precedence over a panic while dropping
+    /// the task outcome.
     ///
     /// Capture requires unwinding; `panic=abort` and panic hooks that abort
     /// cannot produce a result. It does not undo side effects, cover panics
@@ -341,20 +364,18 @@ impl<P, C> LifecycleDclExecutor<P, C> {
     /// condition rejects and dropping the unexecuted task panics,
     /// `ExecutionPanicked` retains `TaskCleanup` metadata and the prepared
     /// token follows rollback. `TaskCleanupPanicked` remains limited to an
-    /// initial rejection before a token exists. When predicate or prepare
-    /// failure already exists, that original failure takes priority over
-    /// task cleanup. Prepare error and prepare panic occur without a token,
+    /// initial rejection before a token exists. Any failure or panic before
+    /// the task starts (the first condition check, `prepare`, lock
+    /// acquisition, the second condition check, or lock release) takes
+    /// precedence over a panic while dropping the unstarted task. A
+    /// lock-release panic also takes precedence over a panic while dropping
+    /// the task outcome. Prepare error and prepare panic occur without a token,
     /// so neither commit nor rollback runs.
     ///
     /// Capture requires unwinding; `panic=abort` and panic hooks that abort
     /// cannot produce a result. Capturing a panic does not undo side effects,
     /// cover panics from dropping returned values after this method returns,
     /// or guarantee recovery from a second panic during an active unwind.
-    ///
-    /// See the locking and synchronization contract on
-    /// [LifecycleDclExecutor](crate::LifecycleDclExecutor), including
-    /// shared-mode limitations and coordination of callbacks outside the
-    /// guard.
     pub fn run_with_token_catching<L, R, E, F>(&self, lock: &L, task: F) -> CapturedLifecycleOutcome<R, E, C>
     where
         L: Lock + ?Sized,

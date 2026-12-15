@@ -3,7 +3,7 @@
 [English](user_guide.md) · [中文 README](../README.zh_CN.md) ·
 [API 文档](https://docs.rs/qubit-dcl)
 
-本手册适用于 qubit-dcl 0.13 和 Rust 1.94 或更高版本，面向需要在并发竞争下复用
+本手册适用于 qubit-dcl 0.13 和 Rust 1.100.1 或更高版本，面向需要在并发竞争下复用
 同步条件执行策略的 Rust 开发者，也涵盖带 prepare、commit 和 rollback 生命周期的
 工作。
 
@@ -97,7 +97,7 @@ qubit-dcl = "0.13"
 这已经足够配合标准库 `AtomicBool` 和 `Mutex` 使用。只有应用实际调用额外库的 API 时，
 才添加相应依赖：
 
-- 需要 `ArcAtomic<bool>` 等便利封装时添加 `qubit-atomic = "0.16"`。Qubit DCL 不要求
+- 需要 `ArcAtomic<bool>` 等便利封装时添加 `qubit-atomic = "0.19"`。Qubit DCL 不要求
   使用该 gate wrapper。
 - 应用代码直接调用 `ReadWriteLock::read_lock()`、`write_lock()` 或其他
   `qubit-lock` capability 时，添加
@@ -415,8 +415,18 @@ commit 结果、第二次条件拒绝及其 rollback 结果，以及 task failur
 `TaskCleanupPanicked`，不执行 rollback。第二次条件拒绝时 token 已准备完成；清理 panic 会以
 `ExecutionPanicked` 返回，并在 guard 释放后对 token 执行 rollback。若 predicate
 panic、prepare error 或 prepare panic 已先发生，即使销毁 task 也 panic，仍保留原始失败。
-穷尽匹配这些公开枚举的调用方需要处理新增分支。捕获模式还会分别报告终结步骤无需执行、
-成功、error 或 panic。
+首次条件检查、prepare、锁获取、第二次条件检查或锁释放中，任何发生在 task 开始前的
+failure 或 panic，优先于销毁未执行 task 时发生的 panic。锁释放 panic 也优先于销毁 task
+结果时发生的 panic。穷尽匹配这些公开枚举的调用方需要处理每一个变体。捕获模式还会分别
+报告终结步骤无需执行、成功、error 或 panic。
+
+非捕获的 `LifecycleDclExecutor::run` 和 `run_with_token` 会直接传播首次条件检查、prepare、
+commit 和普通 rollback 的 panic。锁内阶段 panic（获取锁、第二次条件检查、task、释放锁，
+或第二次检查拒绝后销毁未执行 task 时的 panic）仅在 `panic = "unwind"` 时以
+`RollbackCause::Panicked` 触发 rollback；清理后会恢复原始 panic。该 panic 触发的 rollback
+返回 error、发生 panic，或 token 析构发生 panic，都会被丢弃，不会覆盖原始 panic。使用
+`panic = "abort"` 时不会运行基于 unwind 的 rollback。需要同时观察原始 panic 和 rollback
+结果时，使用 `run_catching` 或 `run_with_token_catching`。
 
 panic 捕获依赖 unwinding。使用 `panic = "abort"` 时，进程会在返回 outcome 或执行
 基于 unwind 的 rollback 前退出。捕获 panic 不会撤销 task 副作用，也不能证明应用
@@ -442,6 +452,7 @@ panic 捕获依赖 unwinding。使用 `panic = "abort"` 时，进程会在返回
 | 执行死锁。 | predicate 不得获取协调锁；task 已持有 guard，不得再次获取同一非重入锁，并应检查应用层锁顺序。 |
 | 出现 `PrepareFailed`。 | 检查 prepare error；此时没有 token，无法执行 rollback。 |
 | rollback 失败。 | 同时保留原始 `RollbackCause` 或 task error，以及终结 failure。 |
+| 非捕获执行在锁内 panic 后没有报告 rollback failure。 | `run` 和 `run_with_token` 在 unwind 清理时会丢弃次级 rollback error、rollback panic 和 token 析构 panic；使用 `run_catching` 或 `run_with_token_catching` 捕获两者。 |
 | 标准库锁 poisoned。 | 检查 panic 是否跨越 guard；Qubit DCL 保留锁后端的 poisoning 行为。 |
 | 捕获到的 panic phase 不符合预期。 | 检查 `PanicInfo::phase()` 和 `message()`，验证应用状态后再复用。 |
 

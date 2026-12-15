@@ -175,8 +175,13 @@ impl DclExecutor {
     ///
     /// Panic boundaries include the initial predicate, task cleanup when an
     /// initial check rejects or panics, lock acquisition, the second
-    /// predicate, task execution, and guard drop. An initial predicate panic
-    /// remains the reported panic if dropping the skipped task also panics.
+    /// predicate, task execution, and guard drop. Any failure or panic before
+    /// the task starts (initial predicate, lock acquisition, second
+    /// predicate, or lock release) takes precedence over a panic while
+    /// dropping the unstarted task. A lock-release panic also takes
+    /// precedence over a panic while dropping the task outcome. An initial
+    /// predicate panic remains the reported panic if dropping the skipped
+    /// task also panics.
     /// Cleanup after an ordinary initial or second-condition rejection is
     /// reported as [`crate::double_checked::PanicPhase::TaskCleanup`]. Cleanup
     /// after second-condition rejection runs after the lock guard is released.

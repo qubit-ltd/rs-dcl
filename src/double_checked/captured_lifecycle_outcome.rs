@@ -87,7 +87,8 @@ pub enum CapturedLifecycleOutcome<R, E, C> {
     /// [`crate::double_checked::PanicPhase::TaskCleanup`] here.
     ExecutionPanicked {
         /// Original panic captured from lock acquisition, the second condition
-        /// check, the task, or lock release.
+        /// check, the task, lock release, or unstarted task cleanup after the
+        /// second condition check rejects.
         panic: PanicInfo,
         /// Outcome of rollback or of dropping a token that required no
         /// rollback.

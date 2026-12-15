@@ -3,7 +3,7 @@
 [中文](user_guide.zh_CN.md) · [README](../README.md) ·
 [API reference](https://docs.rs/qubit-dcl)
 
-This guide applies to qubit-dcl 0.13 and Rust 1.94 or later. It is for Rust
+This guide applies to qubit-dcl 0.13 and Rust 1.100.1 or later. It is for Rust
 developers who need a reusable synchronous policy for conditional work under
 contention, including work with a prepare/commit/rollback lifecycle.
 
@@ -101,7 +101,7 @@ qubit-dcl = "0.13"
 This is enough for standard-library `AtomicBool` and `Mutex`. Add another crate
 only when the application uses its API:
 
-- Add `qubit-atomic = "0.16"` when conveniences such as `ArcAtomic<bool>` are
+- Add `qubit-atomic = "0.19"` when conveniences such as `ArcAtomic<bool>` are
   useful. Qubit DCL does not require that gate wrapper.
 - Add `qubit-lock = { version = "0.15", default-features = false }` when
   application code directly calls `ReadWriteLock::read_lock()`, `write_lock()`,
@@ -442,11 +442,23 @@ a condition rejection, outside the lock. On initial rejection no token exists, s
 reported as `TaskCleanupPanicked` without rollback. On second-condition
 rejection a token has already been prepared; a cleanup panic is reported as
 `ExecutionPanicked` and the token follows rollback after the guard is released.
-Existing failures such as
-a predicate panic, prepare error, or prepare panic keep priority if dropping
-the unstarted task also panics. Callers matching these public enums
-exhaustively must handle the new variants. Captured finalization separately
-reports not-required, success, error, or panic.
+Any failure or panic before the task starts (the first condition check,
+prepare, lock acquisition, second condition check, or lock release) takes
+priority over a panic while dropping the unstarted task. A lock-release panic
+takes priority over a panic while dropping the task outcome. Callers matching
+these public enums exhaustively must handle every variant. Captured finalization
+separately reports not-required, success, error, or panic.
+
+The non-catching `LifecycleDclExecutor::run` and `run_with_token` propagate
+panics from the first condition check, prepare, commit, and ordinary rollback
+directly. A locked-phase panic (lock acquisition, second condition check, task,
+lock release, or task cleanup panic after the second check rejects) triggers
+rollback with `RollbackCause::Panicked` only with `panic = "unwind"`; after
+rollback cleanup, the original panic resumes. Errors or panics from that
+panic-triggered rollback, and a panic while dropping its token, are discarded
+so they cannot mask the original panic. With `panic = "abort"`, unwind-based
+rollback does not run. Use `run_catching` or `run_with_token_catching` to
+observe the panic and rollback outcome together.
 
 Panic capture requires unwinding. With `panic = "abort"`, the process exits
 before an outcome or unwind-based rollback can be produced. Capturing a panic
@@ -476,6 +488,7 @@ Start from the observable outcome:
 | Execution deadlocks. | The predicate must not acquire the coordination lock; the task already holds its guard and must not reacquire the same non-reentrant lock. Check application lock ordering as well. |
 | `PrepareFailed` appears. | Inspect the preparation error; no token exists, so rollback cannot run. |
 | Rollback fails. | Preserve both the original `RollbackCause` or task error and the finalization failure. |
+| A non-catching run reports no rollback failure after a locked-phase panic. | `run` and `run_with_token` discard secondary rollback errors, rollback panics, and token drop panics during unwind cleanup; use `run_catching` or `run_with_token_catching` to capture both outcomes. |
 | A standard lock is poisoned. | Check whether a panic crossed its guard; Qubit DCL preserves the backend's poisoning behavior. |
 | A captured panic has an unexpected phase. | Inspect `PanicInfo::phase()` and `message()`, then validate application state before reuse. |
 

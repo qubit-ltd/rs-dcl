@@ -14,7 +14,7 @@ continues to own the gate, coordination lock, business data, and side effects.
 
 ## Installation
 
-Qubit DCL requires Rust 1.94 or later. A standard-library gate and mutex need
+Qubit DCL requires Rust 1.100.1 or later. A standard-library gate and mutex need
 only the following application dependency:
 
 ```toml

@@ -13,7 +13,7 @@ Qubit DCL 为“多数时候无需执行、一旦需要则必须串行执行”�
 
 ## 安装
 
-Qubit DCL 要求 Rust 1.94 或更高版本。使用标准库 gate 和 mutex 时，应用只需添加：
+Qubit DCL 要求 Rust 1.100.1 或更高版本。使用标准库 gate 和 mutex 时，应用只需添加：
 
 ```toml
 [dependencies]
