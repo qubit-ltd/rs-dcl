@@ -18,6 +18,7 @@ use crate::double_checked::PanicInfo;
 use crate::double_checked::PanicPhase;
 use crate::double_checked::internal::LockedExecution;
 use crate::double_checked::internal::catch_phase;
+use crate::double_checked::internal::drop_task_catching;
 
 /// Owns the predicate shared by both public executors.
 pub(crate) struct DclCore {
@@ -152,22 +153,41 @@ impl DclCore {
         L: Lock + ?Sized,
         F: FnOnce() -> Result<R, E>,
     {
+        let mut task = Some(task);
+        let mut outcome = None;
         let phase = Cell::new(PanicPhase::LockAcquisition);
-        catch_unwind(AssertUnwindSafe(|| {
+        let locked = catch_unwind(AssertUnwindSafe(|| {
             let guard = lock.lock();
             phase.set(PanicPhase::SecondConditionCheck);
-            let outcome = if !(self.predicate)() {
-                LockedExecution::ConditionNotMet
+            if !(self.predicate)() {
+                outcome = Some(LockedExecution::ConditionNotMet);
             } else {
                 phase.set(PanicPhase::Task);
-                LockedExecution::Task(task())
-            };
+                let task = task.take().expect("task is consumed at most once");
+                outcome = Some(LockedExecution::Task(task()));
+            }
             phase.set(PanicPhase::LockRelease);
             drop(guard);
-            phase.set(PanicPhase::TaskCleanup);
-            outcome
         }))
-        .map_err(|payload| PanicInfo::from_payload(phase.get(), payload))
+        .map_err(|payload| PanicInfo::from_payload(phase.get(), payload));
+
+        match locked {
+            Ok(()) => {
+                if let Some(task) = task {
+                    drop_task_catching(task)?;
+                }
+                Ok(outcome.expect("completed locked phase must produce an outcome"))
+            }
+            Err(panic) => {
+                if let Some(outcome) = outcome {
+                    drop(catch_phase(PanicPhase::LockRelease, move || drop(outcome)));
+                }
+                if let Some(task) = task {
+                    drop(drop_task_catching(task));
+                }
+                Err(panic)
+            }
+        }
     }
 }
 
