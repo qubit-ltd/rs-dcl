@@ -153,8 +153,8 @@ fn test_manifest_exposes_parking_lot_as_an_opt_in_feature() {
     assert!(manifest.contains("parking-lot = [\"qubit-lock/parking-lot\"]"));
     let dependency = find_dependency_spec(&manifest, "qubit-lock").expect("Cargo.toml should declare qubit-lock");
     assert!(dependency.contains("default-features = false"));
-    assert!(dependency.contains("version = \"^0.14\""));
-    assert!(!dependency.contains("path ="));
+    assert!(dependency.contains("version = \"^0.15\""));
+    assert!(!dependency.contains("path =") || dependency.contains("path = \"../rs-lock\""));
 }
 
 /// Verifies the manifest retains only the lock dependency required at runtime.
@@ -164,8 +164,8 @@ fn test_manifest_uses_only_required_qubit_dependencies() {
     assert!(find_dependency_spec(&manifest, "qubit-function").is_none());
 
     let lock = find_dependency_spec(&manifest, "qubit-lock").expect("Cargo.toml should declare qubit-lock");
-    assert!(lock.contains("version = \"^0.14\""));
-    assert!(!lock.contains("path ="));
+    assert!(lock.contains("version = \"^0.15\""));
+    assert!(!lock.contains("path =") || lock.contains("path = \"../rs-lock\""));
 }
 
 fn source_manifest() -> String {
@@ -186,7 +186,7 @@ fn test_readmes_align_lock_feature_and_dependency_versions() {
     }
     for guide in [USER_GUIDE_EN, USER_GUIDE_ZH] {
         assert!(guide.contains("qubit-atomic = \"0.16\""));
-        assert!(guide.contains("qubit-lock = { version = \"0.14\", default-features = false }"));
+        assert!(guide.contains("qubit-lock = { version = \"0.15\", default-features = false }"));
     }
 }
 

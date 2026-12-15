@@ -101,7 +101,7 @@ qubit-dcl = "0.13"
   使用该 gate wrapper。
 - 应用代码直接调用 `ReadWriteLock::read_lock()`、`write_lock()` 或其他
   `qubit-lock` capability 时，添加
-  `qubit-lock = { version = "0.14", default-features = false }`。
+  `qubit-lock = { version = "0.15", default-features = false }`。
 - 直接使用 `parking_lot` 锁类型时，才添加后端并启用匹配 feature：
 
   ```toml

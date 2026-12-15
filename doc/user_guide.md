@@ -103,7 +103,7 @@ only when the application uses its API:
 
 - Add `qubit-atomic = "0.16"` when conveniences such as `ArcAtomic<bool>` are
   useful. Qubit DCL does not require that gate wrapper.
-- Add `qubit-lock = { version = "0.14", default-features = false }` when
+- Add `qubit-lock = { version = "0.15", default-features = false }` when
   application code directly calls `ReadWriteLock::read_lock()`, `write_lock()`,
   or another `qubit-lock` capability.
 - Add a `parking_lot` backend only when using its lock types directly:
