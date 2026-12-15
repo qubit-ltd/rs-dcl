@@ -86,23 +86,27 @@ impl<P, C> LifecycleRollbackBuilder<P, C> {
     ///
     /// # Errors
     ///
-    /// This method only stores `rollback`; an error returned when rollback
-    /// later runs is preserved in
-    /// [`crate::CapturedFinalizationOutcome::Failed`] by
-    /// [`crate::LifecycleDclExecutor::run_with_token_catching`] (and in
-    /// [`crate::FinalizationOutcome::Failed`] by the non-catching methods).
-    /// On the non-catching panic-triggered cleanup path of
-    /// [`crate::LifecycleDclExecutor::run_with_token`], rollback errors are
-    /// discarded while the original locked-phase panic resumes.
+    /// This method only stores `rollback`. If rollback later returns an error,
+    /// it is preserved in [`crate::CapturedFinalizationOutcome::Failed`] by
+    /// [`crate::LifecycleDclExecutor::run_catching`] and
+    /// [`crate::LifecycleDclExecutor::run_with_token_catching`], and in
+    /// [`crate::FinalizationOutcome::Failed`] on the normal paths of
+    /// [`crate::LifecycleDclExecutor::run`] and
+    /// [`crate::LifecycleDclExecutor::run_with_token`]. During lock-held
+    /// panic-triggered cleanup in either non-catching method, rollback errors
+    /// are discarded so the original locked-phase panic can resume.
     ///
     /// # Panics
     ///
     /// This method does not invoke `rollback`. A rollback panic during normal
-    /// finalization propagates from `run_with_token`; a rollback panic during
-    /// panic-triggered cleanup in `run_with_token` is discarded so the
-    /// original locked-phase panic resumes. Use
+    /// finalization propagates directly from
+    /// [`crate::LifecycleDclExecutor::run`]
+    /// or [`crate::LifecycleDclExecutor::run_with_token`]. During lock-held
+    /// panic-triggered cleanup in either method, a rollback panic is discarded
+    /// so the original locked-phase panic can resume. Use
+    /// [`crate::LifecycleDclExecutor::run_catching`] or
     /// [`crate::LifecycleDclExecutor::run_with_token_catching`] to capture
-    /// rollback panics in [`crate::CapturedFinalizationOutcome::Failed`].
+    /// rollback panics in [`crate::CapturedFinalizationOutcome::Panicked`].
     ///
     /// # Synchronization
     ///
