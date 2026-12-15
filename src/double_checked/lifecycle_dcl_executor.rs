@@ -8,6 +8,7 @@
 //! Reusable lifecycle-aware double-checked lock executor.
 
 use std::error::Error;
+use std::fmt;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::sync::Arc;
@@ -548,5 +549,27 @@ impl<P, C> Clone for LifecycleDclExecutor<P, C> {
             commit: self.commit.as_ref().map(Arc::clone),
             rollback: self.rollback.as_ref().map(Arc::clone),
         }
+    }
+}
+
+/// Implements [`fmt::Debug`] for [`LifecycleDclExecutor`].
+impl<P, C> fmt::Debug for LifecycleDclExecutor<P, C> {
+    /// Formats the executor's configured finalizer presence without exposing
+    /// callbacks.
+    ///
+    /// # Parameters
+    ///
+    /// * `formatter` - Destination formatter that receives the debug
+    ///   representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the formatter error if writing the representation fails.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LifecycleDclExecutor")
+            .field("has_commit", &self.commit.is_some())
+            .field("has_rollback", &self.rollback.is_some())
+            .finish_non_exhaustive()
     }
 }

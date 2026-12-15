@@ -7,6 +7,8 @@
 // =============================================================================
 //! Complete lifecycle builder stage.
 
+use std::fmt;
+
 use crate::double_checked::CommitCallback;
 use crate::double_checked::LifecycleDclExecutor;
 use crate::double_checked::PrepareCallback;
@@ -91,5 +93,27 @@ impl<P, C> LifecycleReadyBuilder<P, C> {
     #[inline]
     pub fn build(self) -> LifecycleDclExecutor<P, C> {
         LifecycleDclExecutor::from_parts(self.core, self.prepare, self.commit, self.rollback)
+    }
+}
+
+/// Implements [`fmt::Debug`] for [`LifecycleReadyBuilder`].
+impl<P, C> fmt::Debug for LifecycleReadyBuilder<P, C> {
+    /// Formats the builder's configured finalizer presence without exposing
+    /// callbacks.
+    ///
+    /// # Parameters
+    ///
+    /// * `formatter` - Destination formatter that receives the debug
+    ///   representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the formatter error if writing the representation fails.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LifecycleReadyBuilder")
+            .field("has_commit", &self.commit.is_some())
+            .field("has_rollback", &self.rollback.is_some())
+            .finish_non_exhaustive()
     }
 }

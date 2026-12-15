@@ -33,7 +33,7 @@ use crate::double_checked::FinalizationOutcome;
 /// };
 /// assert!(matches!(outcome, LifecycleOutcome::TaskSucceeded { value: 42, .. }));
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "the lifecycle outcome must be inspected"]
 pub enum LifecycleOutcome<R, E, C> {
     /// The lock-free condition check returned `false` before prepare started.

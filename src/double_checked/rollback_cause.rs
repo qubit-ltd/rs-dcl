@@ -27,7 +27,7 @@ use crate::double_checked::PanicInfo;
 /// let cause = RollbackCause::ConditionNotMet;
 /// assert!(matches!(cause, RollbackCause::ConditionNotMet));
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub enum RollbackCause<'a> {
     /// The second condition check failed after prepare completed.
     ConditionNotMet,

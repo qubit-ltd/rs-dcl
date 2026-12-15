@@ -30,6 +30,7 @@ use crate::double_checked::internal::DclCore;
 /// assert!(matches!(outcome, LifecycleOutcome::TaskSucceeded { value: 7, .. }));
 /// ```
 #[must_use = "the builder must be completed with when and lifecycle stages"]
+#[derive(Debug)]
 pub struct LifecycleDclExecutorBuilder;
 
 impl LifecycleDclExecutorBuilder {

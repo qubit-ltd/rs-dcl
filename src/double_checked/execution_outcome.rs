@@ -22,7 +22,7 @@
 /// let outcome: ExecutionOutcome<u32, &'static str> = ExecutionOutcome::Success(42);
 /// assert_eq!(outcome.into_result(), Ok(Some(42)));
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "the execution outcome must be inspected"]
 pub enum ExecutionOutcome<R, E> {
     /// The task ran while holding the executor lock and returned `R`.

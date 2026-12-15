@@ -7,6 +7,8 @@
 // =============================================================================
 //! Reusable basic double-checked lock executor.
 
+use std::fmt;
+
 use qubit_lock::Lock;
 
 use crate::double_checked::ExecutionOutcome;
@@ -239,5 +241,22 @@ impl Clone for DclExecutor {
         Self {
             core: self.core.clone(),
         }
+    }
+}
+
+/// Implements [`fmt::Debug`] for [`DclExecutor`].
+impl fmt::Debug for DclExecutor {
+    /// Formats the executor without exposing its predicate implementation.
+    ///
+    /// # Parameters
+    ///
+    /// * `formatter` - Destination formatter that receives the debug
+    ///   representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the formatter error if writing the representation fails.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("DclExecutor").finish_non_exhaustive()
     }
 }

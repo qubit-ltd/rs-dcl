@@ -7,6 +7,7 @@
 // =============================================================================
 //! No-commit lifecycle builder stage requiring rollback.
 
+use std::fmt;
 use std::sync::Arc;
 
 use crate::RollbackCause;
@@ -110,5 +111,24 @@ impl<P, C> LifecycleRollbackBuilder<P, C> {
     {
         let rollback: RollbackCallback<P, C> = Arc::new(rollback);
         LifecycleReadyBuilder::new(self.core, self.prepare, None, Some(rollback))
+    }
+}
+
+/// Implements [`fmt::Debug`] for [`LifecycleRollbackBuilder`].
+impl<P, C> fmt::Debug for LifecycleRollbackBuilder<P, C> {
+    /// Formats the builder without exposing its callbacks.
+    ///
+    /// # Parameters
+    ///
+    /// * `formatter` - Destination formatter that receives the debug
+    ///   representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the formatter error if writing the representation fails.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LifecycleRollbackBuilder")
+            .finish_non_exhaustive()
     }
 }

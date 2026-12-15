@@ -7,6 +7,7 @@
 // =============================================================================
 //! Commit-configured lifecycle builder stage.
 
+use std::fmt;
 use std::sync::Arc;
 
 use crate::double_checked::CommitCallback;
@@ -124,5 +125,22 @@ impl<P, C> LifecycleCommitBuilder<P, C> {
     #[inline]
     pub fn no_rollback(self) -> LifecycleReadyBuilder<P, C> {
         LifecycleReadyBuilder::new(self.core, self.prepare, Some(self.commit), None)
+    }
+}
+
+/// Implements [`fmt::Debug`] for [`LifecycleCommitBuilder`].
+impl<P, C> fmt::Debug for LifecycleCommitBuilder<P, C> {
+    /// Formats the builder without exposing its callbacks.
+    ///
+    /// # Parameters
+    ///
+    /// * `formatter` - Destination formatter that receives the debug
+    ///   representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the formatter error if writing the representation fails.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.debug_struct("LifecycleCommitBuilder").finish_non_exhaustive()
     }
 }

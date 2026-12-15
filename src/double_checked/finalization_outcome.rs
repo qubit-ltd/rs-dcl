@@ -24,7 +24,7 @@
 /// let outcome: FinalizationOutcome<()> = FinalizationOutcome::Succeeded;
 /// assert!(matches!(outcome, FinalizationOutcome::Succeeded));
 /// ```
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use = "the finalization outcome must be inspected"]
 pub enum FinalizationOutcome<C> {
     /// No callback was required and the token was dropped normally.

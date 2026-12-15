@@ -7,6 +7,7 @@
 // =============================================================================
 //! Predicate-configured lifecycle builder stage.
 
+use std::fmt;
 use std::sync::Arc;
 
 use crate::double_checked::LifecyclePrepareBuilder;
@@ -97,5 +98,24 @@ impl LifecyclePredicateBuilder {
     {
         let prepare: PrepareCallback<P, C> = Arc::new(prepare);
         LifecyclePrepareBuilder::new(self.core, prepare)
+    }
+}
+
+/// Implements [`fmt::Debug`] for [`LifecyclePredicateBuilder`].
+impl fmt::Debug for LifecyclePredicateBuilder {
+    /// Formats the builder without exposing its predicate implementation.
+    ///
+    /// # Parameters
+    ///
+    /// * `formatter` - Destination formatter that receives the debug
+    ///   representation.
+    ///
+    /// # Errors
+    ///
+    /// Returns the formatter error if writing the representation fails.
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("LifecyclePredicateBuilder")
+            .finish_non_exhaustive()
     }
 }
