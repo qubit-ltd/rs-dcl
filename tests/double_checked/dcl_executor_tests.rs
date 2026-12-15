@@ -497,7 +497,20 @@ fn test_catching_locked_panics_with_panicking_task_are_contained() {
                             Ok::<(), io::Error>(())
                         })
                     }
-                    PanicPhase::LockRelease => executor.run_catching(&PanickingReleaseLock, || Ok::<(), io::Error>(())),
+                    PanicPhase::LockRelease => {
+                        let capture = PanicOnDrop;
+                        let checks = Arc::new(AtomicUsize::new(0));
+                        let executor = DclExecutor::new({
+                            let checks = Arc::clone(&checks);
+                            move || checks.fetch_add(1, Ordering::Relaxed) == 0
+                        });
+                        let result = executor.run_catching(&PanickingReleaseLock, move || {
+                            let _ = &capture;
+                            Ok::<(), io::Error>(())
+                        });
+                        assert!(matches!(&result, Err(info) if info.phase() == PanicPhase::LockRelease && info.message() == Some("lock release panic")));
+                        result
+                    }
                     _ => unreachable!(),
                 };
                 assert!(matches!(result, Err(info) if info.phase() == phase));

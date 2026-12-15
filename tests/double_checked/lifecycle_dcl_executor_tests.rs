@@ -1463,13 +1463,18 @@ fn test_run_captures_token_drop_panic_without_rollback() {
 #[test]
 fn test_run_uncaptured_task_panic_rolls_back_then_resumes_original() {
     let rollback_calls = Arc::new(AtomicUsize::new(0));
+    let lock = Arc::new(Mutex::new(()));
     let executor = LifecycleDclExecutor::builder()
         .when(|| true)
         .prepare(|| Ok::<(), io::Error>(()))
         .no_commit()
         .rollback({
             let rollback_calls = Arc::clone(&rollback_calls);
-            move |_, _| {
+            let lock = Arc::clone(&lock);
+            move |_, cause| {
+                assert!(matches!(cause, RollbackCause::Panicked(info) if info.phase() == PanicPhase::Task));
+                assert!(lock.is_poisoned());
+                assert!(matches!(lock.try_lock(), Err(std::sync::TryLockError::Poisoned(_))));
                 rollback_calls.fetch_add(1, Ordering::Relaxed);
                 Ok::<(), io::Error>(())
             }
@@ -1477,8 +1482,7 @@ fn test_run_uncaptured_task_panic_rolls_back_then_resumes_original() {
         .build();
 
     let panic_result = catch_unwind(AssertUnwindSafe(|| {
-        let _: LifecycleOutcome<(), io::Error, io::Error> =
-            executor.run(&Mutex::new(()), || panic!("original task panic"));
+        let _: LifecycleOutcome<(), io::Error, io::Error> = executor.run(&lock, || panic!("original task panic"));
     }));
 
     let payload = panic_result.expect_err("task panic should resume unwinding");
@@ -1599,6 +1603,47 @@ fn lifecycle_double_panic_scenarios() {
             "prepared token must roll back in {phase:?}"
         );
     }
+    for catching in [true, false] {
+        let rollbacks = Arc::new(AtomicUsize::new(0));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let executor = LifecycleDclExecutor::builder()
+            .when({
+                let checks = Arc::clone(&checks);
+                move || checks.fetch_add(1, Ordering::Relaxed) == 0
+            })
+            .prepare(|| Ok::<(), io::Error>(()))
+            .no_commit()
+            .rollback({
+                let rollbacks = Arc::clone(&rollbacks);
+                move |_, _| {
+                    rollbacks.fetch_add(1, Ordering::Relaxed);
+                    Ok::<(), io::Error>(())
+                }
+            })
+            .build();
+        let captured = PanicOnDrop;
+        if catching {
+            let outcome = executor.run_with_token_catching(&PanickingReleaseLock, move |_| {
+                let _ = &captured;
+                Ok::<(), io::Error>(())
+            });
+            assert!(
+                matches!(outcome, CapturedLifecycleOutcome::ExecutionPanicked { panic, .. }
+                if panic.phase() == PanicPhase::LockRelease
+                    && panic.message() == Some("lock release panic"))
+            );
+        } else {
+            let payload = catch_unwind(AssertUnwindSafe(|| {
+                executor.run_with_token(&PanickingReleaseLock, move |_| {
+                    let _ = &captured;
+                    Ok::<(), io::Error>(())
+                })
+            }))
+            .expect_err("non-catching release panic must resume");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"lock release panic"));
+        }
+        assert_eq!(rollbacks.load(Ordering::Relaxed), 1);
+    }
     for error_case in [false, true] {
         let rollbacks = Arc::new(AtomicUsize::new(0));
         let executor = LifecycleDclExecutor::builder()
@@ -1659,9 +1704,10 @@ fn lifecycle_double_panic_scenarios() {
                     let _guard = lock.lock().unwrap();
                     panic!("poison source");
                 }));
+                let captured = PanicOnDrop;
                 catch_unwind(AssertUnwindSafe(|| {
-                    executor.run_with_token(&lock, |_| {
-                        let _drop = PanicOnDrop;
+                    executor.run_with_token(&lock, move |_| {
+                        let _ = &captured;
                         Err::<(), PanicOnDropError>(PanicOnDropError)
                     })
                 }))
@@ -1730,6 +1776,7 @@ fn test_non_catching_locked_panics_rollback_with_original_payload() {
     ] {
         let rollback_phase = Arc::new(Mutex::new(None));
         let checks = Arc::new(AtomicUsize::new(0));
+        let lock = Arc::new(Mutex::new(()));
         let executor = LifecycleDclExecutor::builder()
             .when({
                 let checks = Arc::clone(&checks);
@@ -1744,15 +1791,20 @@ fn test_non_catching_locked_panics_rollback_with_original_payload() {
             .no_commit()
             .rollback({
                 let rollback_phase = Arc::clone(&rollback_phase);
+                let lock = Arc::clone(&lock);
                 move |_, cause| {
                     if let RollbackCause::Panicked(info) = cause {
+                        assert_eq!(info.phase(), phase);
                         *rollback_phase.lock().unwrap() = Some(info.phase());
+                        if matches!(phase, PanicPhase::LockAcquisition | PanicPhase::SecondConditionCheck) {
+                            assert!(lock.is_poisoned());
+                            assert!(matches!(lock.try_lock(), Err(std::sync::TryLockError::Poisoned(_))));
+                        }
                     }
                     Ok::<(), io::Error>(())
                 }
             })
             .build();
-        let lock = Mutex::new(());
         let result = match phase {
             PanicPhase::LockAcquisition => {
                 let _ = catch_unwind(AssertUnwindSafe(|| {
@@ -1762,7 +1814,7 @@ fn test_non_catching_locked_panics_rollback_with_original_payload() {
                 catch_unwind(AssertUnwindSafe(|| executor.run(&lock, || Ok::<(), io::Error>(()))))
             }
             PanicPhase::SecondConditionCheck => {
-                catch_unwind(AssertUnwindSafe(|| executor.run(&NoopLock, || Ok::<(), io::Error>(()))))
+                catch_unwind(AssertUnwindSafe(|| executor.run(&lock, || Ok::<(), io::Error>(()))))
             }
             PanicPhase::LockRelease => catch_unwind(AssertUnwindSafe(|| {
                 executor.run(&PanickingReleaseLock, || Ok::<(), io::Error>(()))
