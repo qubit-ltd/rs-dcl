@@ -102,6 +102,11 @@ fn test_bilingual_docs_match_manifest_package_and_lock_versions() {
     let lock = quoted_value(lock, "version").expect("qubit-lock version");
     let package_major_minor = major_minor(package).unwrap();
 
+    let installation_en = h2_section(README_EN, "Installation").expect("English README installation section");
+    let installation_zh = h2_section(README_ZH, "安装").expect("Chinese README installation section");
+    assert!(installation_en.contains(&format!("Rust {rust}")));
+    assert!(installation_zh.contains(&format!("Rust {rust}")));
+
     for readme in [README_EN, README_ZH] {
         assert!(
             readme.contains("img.shields.io/crates/v/qubit-dcl.svg"),
@@ -149,12 +154,14 @@ fn test_readmes_document_qubit_ecosystem_links() {
 /// integrations remain discoverable.
 #[test]
 fn test_readmes_separate_minimal_and_optional_dependencies() {
+    let manifest = source_manifest();
+    let package_major_minor = major_minor(extract_package_version(&manifest).unwrap()).unwrap();
     for (readme, installation, optional) in [
         (README_EN, "Installation", "Optional Integrations"),
         (README_ZH, "安装", "可选集成"),
     ] {
         let installation = h2_section(readme, installation).expect("README should have an installation section");
-        assert!(installation.contains("qubit-dcl = \"0.13\""));
+        assert!(installation.contains(&format!("qubit-dcl = \"{package_major_minor}\"")));
         assert!(!installation.contains("qubit-atomic"));
         assert!(!installation.contains("qubit-lock ="));
         assert!(!installation.contains("parking_lot ="));
@@ -193,10 +200,7 @@ fn test_manifest_exposes_parking_lot_as_an_opt_in_feature() {
     assert!(manifest.contains("parking-lot = [\"qubit-lock/parking-lot\"]"));
     let dependency = find_dependency_spec(&manifest, "qubit-lock").expect("Cargo.toml should declare qubit-lock");
     assert!(dependency.contains("default-features = false"));
-    assert!(dependency.contains(&format!(
-        "version = \"{}\"",
-        quoted_value(dependency, "version").unwrap()
-    )));
+    assert!(quoted_value(dependency, "version").is_some());
     assert!(!dependency.contains("path =") || dependency.contains("path = \"../rs-lock\""));
 }
 
