@@ -78,3 +78,29 @@ fn test_panic_info_drop_discards_panicking_payload() {
 
     assert!(drop_result.is_ok(), "dropping captured panic metadata must not panic");
 }
+
+#[test]
+fn test_panic_info_resume_unwind_preserves_payload_types() {
+    for (payload, is_string) in [("static panic", false), ("owned panic", true)] {
+        let info = DclExecutor::new(|| true)
+            .run_catching(&Mutex::new(()), || -> Result<(), std::io::Error> {
+                if is_string {
+                    panic_any(payload.to_owned())
+                } else {
+                    panic_any(payload)
+                }
+            })
+            .unwrap_err();
+        let resumed = catch_unwind(AssertUnwindSafe(|| info.resume_unwind())).unwrap_err();
+        if is_string {
+            assert_eq!(resumed.downcast_ref::<String>().map(String::as_str), Some(payload));
+        } else {
+            assert_eq!(resumed.downcast_ref::<&str>(), Some(&payload));
+        }
+    }
+    let info = DclExecutor::new(|| true)
+        .run_catching(&Mutex::new(()), || -> Result<(), std::io::Error> { panic_any(31_u32) })
+        .unwrap_err();
+    let resumed = catch_unwind(AssertUnwindSafe(|| info.resume_unwind())).unwrap_err();
+    assert_eq!(resumed.downcast_ref::<u32>(), Some(&31));
+}

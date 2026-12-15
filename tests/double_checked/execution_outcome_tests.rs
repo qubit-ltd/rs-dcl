@@ -42,6 +42,25 @@ fn test_execution_outcome_task_failed_preserves_error() {
     }
 }
 
+/// Covers value traits and helpers for every variant at one concrete type.
+#[test]
+fn test_execution_outcome_traits_and_all_helpers() {
+    let cases: [ExecutionOutcome<u32, u32>; 3] = [
+        ExecutionOutcome::Success(42),
+        ExecutionOutcome::ConditionNotMet,
+        ExecutionOutcome::TaskFailed(9),
+    ];
+    assert!(format!("{:?}", cases[0]).contains("Success"));
+    assert_eq!(cases[0].clone().into_result().unwrap(), Some(42));
+    assert_eq!(cases[1].clone().into_result().unwrap(), None);
+    assert_eq!(cases[2].clone().into_result(), Err(9));
+    assert_eq!(cases[0], ExecutionOutcome::Success(42));
+    assert_eq!(cases[1], ExecutionOutcome::ConditionNotMet);
+    assert_eq!(cases[0].clone(), cases[0]);
+    fn assert_eq_trait<T: Eq>() {}
+    assert_eq_trait::<ExecutionOutcome<u32, u32>>();
+}
+
 /// Verifies that a successful outcome converts to an optional success value.
 #[test]
 fn test_execution_outcome_into_result_preserves_success() {

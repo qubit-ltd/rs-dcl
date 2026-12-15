@@ -54,6 +54,20 @@ impl Drop for PanicOnDropRollbackError {
     }
 }
 
+#[derive(Debug)]
+struct PanicOnDropError;
+impl fmt::Display for PanicOnDropError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("panicking drop error")
+    }
+}
+impl Error for PanicOnDropError {}
+impl Drop for PanicOnDropError {
+    fn drop(&mut self) {
+        panic!("task error drop panic");
+    }
+}
+
 /// Token destructor behavior used by the generic coverage matrix.
 #[derive(Clone, Copy)]
 enum CoverageTokenDrop {
@@ -807,26 +821,50 @@ fn test_catching_task_cleanup_contains_panicking_panic_payload_drop() {
         }
     }
 
-    let executor = LifecycleDclExecutor::builder()
-        .when(|| false)
-        .prepare(|| Ok::<(), io::Error>(()))
-        .commit(|_| Ok::<(), io::Error>(()))
-        .no_rollback()
-        .build();
-    let captured = CleanupPanicsWithPanickingPayload;
-    let outer = catch_unwind(AssertUnwindSafe(|| {
-        executor.run_catching(&Mutex::new(()), move || {
-            drop(captured);
-            Ok::<(), io::Error>(())
-        })
-    }));
-
-    let outcome = outer.expect("cleanup and panic payload destructor must stay contained");
-    assert!(matches!(
-        outcome,
-        CapturedLifecycleOutcome::TaskCleanupPanicked(panic)
-            if panic.phase() == PanicPhase::TaskCleanup
-    ));
+    for failure in ["predicate", "prepare-error", "prepare-panic"] {
+        for with_token in [false, true] {
+            let executor = LifecycleDclExecutor::builder()
+                .when(move || match failure {
+                    "predicate" => panic!("primary predicate"),
+                    _ => true,
+                })
+                .prepare(move || match failure {
+                    "prepare-error" => Err::<(), _>(io::Error::other("primary prepare error")),
+                    "prepare-panic" => panic!("primary prepare panic"),
+                    _ => Ok::<(), io::Error>(()),
+                })
+                .no_commit()
+                .rollback(|_, _| Ok::<(), io::Error>(()))
+                .build();
+            let captured = CleanupPanicsWithPanickingPayload;
+            let outer = catch_unwind(AssertUnwindSafe(|| {
+                if with_token {
+                    executor.run_with_token_catching(&Mutex::new(()), move |_| {
+                        drop(captured);
+                        Ok::<(), io::Error>(())
+                    })
+                } else {
+                    executor.run_catching(&Mutex::new(()), move || {
+                        drop(captured);
+                        Ok::<(), io::Error>(())
+                    })
+                }
+            }));
+            let outcome = outer.expect("discarded cleanup panic payload destructor must be contained");
+            match (failure, outcome) {
+                ("predicate", CapturedLifecycleOutcome::InitialConditionCheckPanicked(info)) => {
+                    assert_eq!(info.message(), Some("primary predicate"))
+                }
+                ("prepare-error", CapturedLifecycleOutcome::PrepareFailed(error)) => {
+                    assert_eq!(error.to_string(), "primary prepare error")
+                }
+                ("prepare-panic", CapturedLifecycleOutcome::PreparePanicked(info)) => {
+                    assert_eq!(info.message(), Some("primary prepare panic"))
+                }
+                (_, other) => panic!("unexpected primary result: {other:?}"),
+            }
+        }
+    }
 }
 
 /// Verifies the capturing state machine retains a returned prepare error.
@@ -1446,6 +1484,330 @@ fn test_run_uncaptured_task_panic_rolls_back_then_resumes_original() {
     let payload = panic_result.expect_err("task panic should resume unwinding");
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"original task panic"));
     assert_eq!(rollback_calls.load(Ordering::Relaxed), 1);
+}
+
+#[test]
+fn test_run_with_token_rolls_back_mutated_token_after_error_or_panic() {
+    for panic_task in [false, true] {
+        let observed = Arc::new(AtomicUsize::new(0));
+        let executor = LifecycleDclExecutor::builder()
+            .when(|| true)
+            .prepare(|| Ok::<usize, io::Error>(3))
+            .no_commit()
+            .rollback({
+                let observed = Arc::clone(&observed);
+                move |token, _| {
+                    observed.store(token, Ordering::Relaxed);
+                    Ok::<(), io::Error>(())
+                }
+            })
+            .build();
+        if panic_task {
+            let caught = catch_unwind(AssertUnwindSafe(|| {
+                executor.run_with_token(&Mutex::new(()), |token| -> Result<(), io::Error> {
+                    *token = 17;
+                    panic!("mutating task panic")
+                })
+            }));
+            assert_eq!(caught.unwrap_err().downcast_ref::<&str>(), Some(&"mutating task panic"));
+        } else {
+            let result = executor.run_with_token(&Mutex::new(()), |token| {
+                *token = 19;
+                Err::<(), _>(io::Error::other("mutating task error"))
+            });
+            assert!(matches!(result, LifecycleOutcome::TaskFailed { .. }));
+        }
+        assert_eq!(observed.load(Ordering::Relaxed), if panic_task { 17 } else { 19 });
+    }
+}
+
+#[test]
+fn test_lifecycle_lock_phase_double_panics_are_contained_in_subprocess() {
+    run_test_in_subprocess(
+        "double_checked::lifecycle_dcl_executor_tests::test_lifecycle_lock_phase_double_panics_are_contained_in_subprocess",
+        Duration::from_secs(30),
+        lifecycle_double_panic_scenarios,
+    ).expect("lifecycle double-panic scenarios must not abort");
+}
+
+fn lifecycle_double_panic_scenarios() {
+    for phase in [
+        PanicPhase::LockAcquisition,
+        PanicPhase::SecondConditionCheck,
+        PanicPhase::LockRelease,
+    ] {
+        let rollbacks = Arc::new(AtomicUsize::new(0));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let executor = LifecycleDclExecutor::builder()
+            .when({
+                let checks = Arc::clone(&checks);
+                move || match phase {
+                    PanicPhase::SecondConditionCheck if checks.fetch_add(1, Ordering::Relaxed) > 0 => {
+                        panic!("primary second check")
+                    }
+                    _ => true,
+                }
+            })
+            .prepare(|| Ok::<(), io::Error>(()))
+            .no_commit()
+            .rollback({
+                let rollbacks = Arc::clone(&rollbacks);
+                move |_, _| {
+                    rollbacks.fetch_add(1, Ordering::Relaxed);
+                    Ok::<(), io::Error>(())
+                }
+            })
+            .build();
+        let poisoned = Mutex::new(());
+        match phase {
+            PanicPhase::LockAcquisition => {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    let _guard = poisoned.lock().unwrap();
+                    panic!("poison source");
+                }));
+                let captured = PanicOnDrop;
+                let outcome = executor.run_with_token_catching(&poisoned, move |_| {
+                    let _ = &captured;
+                    Ok::<(), io::Error>(())
+                });
+                assert!(
+                    matches!(outcome, CapturedLifecycleOutcome::ExecutionPanicked { panic, .. } if panic.phase() == phase)
+                );
+            }
+            PanicPhase::SecondConditionCheck => {
+                let captured = PanicOnDrop;
+                let outcome = executor.run_with_token_catching(&NoopLock, move |_| {
+                    let _ = &captured;
+                    Err::<(), PanicOnDropError>(PanicOnDropError)
+                });
+                assert!(
+                    matches!(outcome, CapturedLifecycleOutcome::ExecutionPanicked { panic, .. } if panic.phase() == phase)
+                );
+            }
+            PanicPhase::LockRelease => {
+                let outcome = executor
+                    .run_with_token_catching(&PanickingReleaseLock, |_| Ok::<PanicOnDrop, io::Error>(PanicOnDrop));
+                assert!(
+                    matches!(outcome, CapturedLifecycleOutcome::ExecutionPanicked { panic, .. } if panic.phase() == phase)
+                );
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            rollbacks.load(Ordering::Relaxed),
+            1,
+            "prepared token must roll back in {phase:?}"
+        );
+    }
+    for error_case in [false, true] {
+        let rollbacks = Arc::new(AtomicUsize::new(0));
+        let executor = LifecycleDclExecutor::builder()
+            .when(|| true)
+            .prepare(|| Ok::<(), io::Error>(()))
+            .no_commit()
+            .rollback({
+                let rollbacks = Arc::clone(&rollbacks);
+                move |_, _| {
+                    rollbacks.fetch_add(1, Ordering::Relaxed);
+                    Ok::<(), io::Error>(())
+                }
+            })
+            .build();
+        let outcome = executor.run_with_token_catching(&PanickingReleaseLock, |_| {
+            if error_case {
+                Err::<PanicOnDrop, PanicOnDropError>(PanicOnDropError)
+            } else {
+                Ok::<PanicOnDrop, PanicOnDropError>(PanicOnDrop)
+            }
+        });
+        assert!(
+            matches!(outcome, CapturedLifecycleOutcome::ExecutionPanicked { panic, .. } if panic.phase() == PanicPhase::LockRelease)
+        );
+        assert_eq!(rollbacks.load(Ordering::Relaxed), 1);
+    }
+    for phase in [
+        PanicPhase::LockAcquisition,
+        PanicPhase::SecondConditionCheck,
+        PanicPhase::LockRelease,
+    ] {
+        let rollbacks = Arc::new(AtomicUsize::new(0));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let executor = LifecycleDclExecutor::builder()
+            .when({
+                let checks = Arc::clone(&checks);
+                move || match phase {
+                    PanicPhase::SecondConditionCheck if checks.fetch_add(1, Ordering::Relaxed) > 0 => {
+                        panic!("original second check")
+                    }
+                    _ => true,
+                }
+            })
+            .prepare(|| Ok::<(), io::Error>(()))
+            .no_commit()
+            .rollback({
+                let rollbacks = Arc::clone(&rollbacks);
+                move |_, _| {
+                    rollbacks.fetch_add(1, Ordering::Relaxed);
+                    Ok::<(), io::Error>(())
+                }
+            })
+            .build();
+        let lock = Mutex::new(());
+        let result = match phase {
+            PanicPhase::LockAcquisition => {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    let _guard = lock.lock().unwrap();
+                    panic!("poison source");
+                }));
+                catch_unwind(AssertUnwindSafe(|| {
+                    executor.run_with_token(&lock, |_| {
+                        let _drop = PanicOnDrop;
+                        Err::<(), PanicOnDropError>(PanicOnDropError)
+                    })
+                }))
+            }
+            PanicPhase::SecondConditionCheck => catch_unwind(AssertUnwindSafe(|| {
+                executor.run_with_token(&NoopLock, {
+                    let captured = PanicOnDrop;
+                    move |_| {
+                        let _ = &captured;
+                        Err::<(), PanicOnDropError>(PanicOnDropError)
+                    }
+                })
+            })),
+            PanicPhase::LockRelease => catch_unwind(AssertUnwindSafe(|| {
+                executor.run_with_token(&PanickingReleaseLock, |_| Err::<(), PanicOnDropError>(PanicOnDropError))
+            })),
+            _ => unreachable!(),
+        };
+        let payload = result.expect_err("non-catching double panic must resume original panic");
+        if phase == PanicPhase::SecondConditionCheck {
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"original second check"));
+        }
+        if phase == PanicPhase::LockRelease {
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"lock release panic"));
+        }
+        assert_eq!(rollbacks.load(Ordering::Relaxed), 1);
+    }
+    for catching in [false, true] {
+        let rollbacks = Arc::new(AtomicUsize::new(0));
+        let executor = LifecycleDclExecutor::builder()
+            .when(|| true)
+            .prepare(|| Ok::<(), io::Error>(()))
+            .no_commit()
+            .rollback({
+                let rollbacks = Arc::clone(&rollbacks);
+                move |_, _| {
+                    rollbacks.fetch_add(1, Ordering::Relaxed);
+                    Ok::<(), io::Error>(())
+                }
+            })
+            .build();
+        if catching {
+            let outcome = executor.run_catching(&PanickingReleaseLock, || Ok::<PanicOnDrop, io::Error>(PanicOnDrop));
+            assert!(
+                matches!(outcome, CapturedLifecycleOutcome::ExecutionPanicked { panic, .. } if panic.phase() == PanicPhase::LockRelease)
+            );
+        } else {
+            let payload = match catch_unwind(AssertUnwindSafe(|| {
+                executor.run(&PanickingReleaseLock, || Ok::<PanicOnDrop, io::Error>(PanicOnDrop))
+            })) {
+                Err(payload) => payload,
+                Ok(_) => panic!("non-catching lock-release panic should resume"),
+            };
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"lock release panic"));
+        }
+        assert_eq!(rollbacks.load(Ordering::Relaxed), 1);
+    }
+}
+
+#[test]
+fn test_non_catching_locked_panics_rollback_with_original_payload() {
+    for phase in [
+        PanicPhase::LockAcquisition,
+        PanicPhase::SecondConditionCheck,
+        PanicPhase::LockRelease,
+    ] {
+        let rollback_phase = Arc::new(Mutex::new(None));
+        let checks = Arc::new(AtomicUsize::new(0));
+        let executor = LifecycleDclExecutor::builder()
+            .when({
+                let checks = Arc::clone(&checks);
+                move || match phase {
+                    PanicPhase::SecondConditionCheck if checks.fetch_add(1, Ordering::Relaxed) > 0 => {
+                        panic!("original second check")
+                    }
+                    _ => true,
+                }
+            })
+            .prepare(|| Ok::<(), io::Error>(()))
+            .no_commit()
+            .rollback({
+                let rollback_phase = Arc::clone(&rollback_phase);
+                move |_, cause| {
+                    if let RollbackCause::Panicked(info) = cause {
+                        *rollback_phase.lock().unwrap() = Some(info.phase());
+                    }
+                    Ok::<(), io::Error>(())
+                }
+            })
+            .build();
+        let lock = Mutex::new(());
+        let result = match phase {
+            PanicPhase::LockAcquisition => {
+                let _ = catch_unwind(AssertUnwindSafe(|| {
+                    let _guard = lock.lock().unwrap();
+                    panic!("poison source");
+                }));
+                catch_unwind(AssertUnwindSafe(|| executor.run(&lock, || Ok::<(), io::Error>(()))))
+            }
+            PanicPhase::SecondConditionCheck => {
+                catch_unwind(AssertUnwindSafe(|| executor.run(&NoopLock, || Ok::<(), io::Error>(()))))
+            }
+            PanicPhase::LockRelease => catch_unwind(AssertUnwindSafe(|| {
+                executor.run(&PanickingReleaseLock, || Ok::<(), io::Error>(()))
+            })),
+            _ => unreachable!(),
+        };
+        let payload = result.expect_err("locked panic should propagate");
+        if phase == PanicPhase::LockAcquisition {
+            assert!(
+                payload
+                    .downcast_ref::<String>()
+                    .is_some_and(|message| message.contains("PoisonError"))
+            );
+            assert!(lock.is_poisoned());
+        }
+        if phase == PanicPhase::SecondConditionCheck {
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"original second check"));
+        }
+        if phase == PanicPhase::LockRelease {
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"lock release panic"));
+        }
+        assert_eq!(*rollback_phase.lock().unwrap(), Some(phase));
+    }
+}
+
+#[test]
+fn test_non_catching_second_rejection_cleanup_panic_rolls_back_in_subprocess() {
+    run_test_in_subprocess(
+        "double_checked::lifecycle_dcl_executor_tests::test_non_catching_second_rejection_cleanup_panic_rolls_back_in_subprocess",
+        Duration::from_secs(30),
+        || {
+            let checks = Arc::new(AtomicUsize::new(0));
+            let rollback_phase = Arc::new(Mutex::new(None));
+            let executor = LifecycleDclExecutor::builder().when({ let checks = Arc::clone(&checks); move || checks.fetch_add(1, Ordering::Relaxed) == 0 })
+                .prepare(|| Ok::<(), io::Error>(())).no_commit()
+                .rollback({ let phase = Arc::clone(&rollback_phase); move |_, cause| { if let RollbackCause::Panicked(info) = cause { *phase.lock().unwrap() = Some(info.phase()); } Ok::<(), io::Error>(()) }}).build();
+            let lock = Mutex::new(());
+            let captured = PanicOnDrop;
+            let payload = catch_unwind(AssertUnwindSafe(|| executor.run(&lock, move || { let _ = &captured; Ok::<(), io::Error>(()) })))
+                .expect_err("cleanup panic should resume");
+            assert_eq!(payload.downcast_ref::<&str>(), Some(&"secondary token drop panic"));
+            assert_eq!(*rollback_phase.lock().unwrap(), Some(PanicPhase::TaskCleanup));
+            assert!(lock.lock().is_ok(), "cleanup panic should leave the lock released");
+        },
+    ).expect("second-rejection cleanup panic must not abort");
 }
 
 /// Verifies a rollback error cannot replace the original locked-phase panic

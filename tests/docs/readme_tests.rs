@@ -93,6 +93,46 @@ fn test_readme_installation_snippets_declare_parking_lot() {
     assert!(optional_zh.contains("parking_lot = \"0.12\""));
 }
 
+#[test]
+fn test_bilingual_docs_match_manifest_package_and_lock_versions() {
+    let manifest = source_manifest();
+    let package = extract_table_value(&manifest, "package", "version").expect("package version");
+    let rust = extract_table_value(&manifest, "package", "rust-version").expect("rust-version");
+    let lock = find_dependency_spec(&manifest, "qubit-lock").expect("qubit-lock dependency");
+    let lock = quoted_value(lock, "version").expect("qubit-lock version");
+    let package_major_minor = major_minor(package).unwrap();
+
+    for readme in [README_EN, README_ZH] {
+        assert!(
+            readme.contains("img.shields.io/crates/v/qubit-dcl.svg"),
+            "README should have the crates version badge"
+        );
+        assert!(
+            readme.contains(&format!("rust-{rust}+-blue.svg")),
+            "README Rust badge should match {rust}"
+        );
+        assert!(readme.contains(&format!("qubit-dcl = \"{package_major_minor}\"")));
+        assert!(
+            readme.contains("qubit-lock"),
+            "README should document the lock integration"
+        );
+    }
+    for guide in [USER_GUIDE_EN, USER_GUIDE_ZH] {
+        assert!(
+            guide.contains(&format!("qubit-dcl {package_major_minor}")),
+            "guide package version should match {package}"
+        );
+        assert!(
+            guide.contains(&format!("Rust {rust}")),
+            "guide Rust version should match {rust}"
+        );
+        assert!(guide.contains(&format!(
+            "qubit-lock = {{ version = \"{}\"",
+            lock.trim_start_matches('^')
+        )));
+    }
+}
+
 /// Verifies README and user guides link the related Qubit crates.
 #[test]
 fn test_readmes_document_qubit_ecosystem_links() {
@@ -153,18 +193,21 @@ fn test_manifest_exposes_parking_lot_as_an_opt_in_feature() {
     assert!(manifest.contains("parking-lot = [\"qubit-lock/parking-lot\"]"));
     let dependency = find_dependency_spec(&manifest, "qubit-lock").expect("Cargo.toml should declare qubit-lock");
     assert!(dependency.contains("default-features = false"));
-    assert!(dependency.contains("version = \"^0.15\""));
+    assert!(dependency.contains(&format!(
+        "version = \"{}\"",
+        quoted_value(dependency, "version").unwrap()
+    )));
     assert!(!dependency.contains("path =") || dependency.contains("path = \"../rs-lock\""));
 }
 
-/// Verifies the manifest retains only the lock dependency required at runtime.
+/// Verifies the manifest retains qubit-lock as its required runtime dependency.
 #[test]
 fn test_manifest_uses_only_required_qubit_dependencies() {
     let manifest = source_manifest();
     assert!(find_dependency_spec(&manifest, "qubit-function").is_none());
 
     let lock = find_dependency_spec(&manifest, "qubit-lock").expect("Cargo.toml should declare qubit-lock");
-    assert!(lock.contains("version = \"^0.15\""));
+    assert!(quoted_value(lock, "version").is_some());
     assert!(!lock.contains("path =") || lock.contains("path = \"../rs-lock\""));
 }
 
@@ -177,16 +220,27 @@ fn source_manifest() -> String {
     }
 }
 
-/// Verifies optional integration snippets match manifest dependency versions.
+/// Verifies optional integrations and the runtime lock dependency are described
+/// separately.
 #[test]
 fn test_readmes_align_lock_feature_and_dependency_versions() {
     for readme in [README_EN, README_ZH] {
-        assert!(readme.contains("qubit-dcl = { version = \"0.13\", features = [\"parking-lot\"] }"));
-        assert!(readme.contains("qubit-dcl = \"0.13\""));
+        let package = major_minor(extract_package_version(CARGO_TOML).unwrap()).unwrap();
+        assert!(readme.contains(&format!(
+            "qubit-dcl = {{ version = \"{package}\", features = [\"parking-lot\"] }}"
+        )));
+        assert!(readme.contains(&format!("qubit-dcl = \"{package}\"")));
     }
     for guide in [USER_GUIDE_EN, USER_GUIDE_ZH] {
-        assert!(guide.contains("qubit-atomic = \"0.16\""));
-        assert!(guide.contains("qubit-lock = { version = \"0.15\", default-features = false }"));
+        assert!(
+            guide.contains("qubit-atomic = \"0.19\""),
+            "optional qubit-atomic integration version"
+        );
+        let lock = find_dependency_spec(CARGO_TOML, "qubit-lock").unwrap();
+        assert!(guide.contains(&format!(
+            "qubit-lock = {{ version = \"{}\", default-features = false }}",
+            quoted_value(lock, "version").unwrap().trim_start_matches('^')
+        )));
     }
 }
 
@@ -336,9 +390,23 @@ fn test_readmes_end_with_required_sections() {
 ///
 /// The first quoted package version, or `None` when absent.
 fn extract_package_version(content: &str) -> Option<&str> {
-    content
-        .lines()
-        .find_map(|line| line.strip_prefix("version = \"")?.strip_suffix('"'))
+    extract_table_value(content, "package", "version")
+}
+
+fn extract_table_value<'a>(content: &'a str, table: &str, key: &str) -> Option<&'a str> {
+    let mut in_table = false;
+    for line in content.lines() {
+        if let Some(name) = line.trim().strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+            in_table = name == table;
+        } else if in_table && let Some(value) = line.trim().strip_prefix(&format!("{key} = \"")) {
+            return value.strip_suffix('"');
+        }
+    }
+    None
+}
+
+fn quoted_value<'a>(spec: &'a str, key: &str) -> Option<&'a str> {
+    spec.split(&format!("{key} = \"")).nth(1)?.split('"').next()
 }
 
 /// Finds the inline dependency specification for a package.

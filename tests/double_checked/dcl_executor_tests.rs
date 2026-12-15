@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 #[cfg(feature = "parking-lot")]
 use parking_lot::Mutex as ParkingLotMutex;
@@ -25,9 +26,32 @@ use crate::support::CountingLock;
 use crate::support::NoopLock;
 use crate::support::PanicOnDrop;
 use crate::support::PanickingReleaseLock;
+use crate::support::run_test_in_subprocess;
+
+#[derive(Debug)]
+struct PanicOnDropError;
+impl std::fmt::Display for PanicOnDropError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("panicking task error")
+    }
+}
+impl std::error::Error for PanicOnDropError {}
+impl Drop for PanicOnDropError {
+    fn drop(&mut self) {
+        panic!("task error drop panic");
+    }
+}
 
 /// Common task signature used to merge generic coverage across executor modes.
 type CoverageTask = fn() -> Result<(), io::Error>;
+
+fn coverage_second_check_false() -> bool {
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    CHECKS.fetch_add(1, Ordering::Relaxed) == 0
+}
+fn coverage_task_failed() -> Result<(), io::Error> {
+    Err(io::Error::other("coverage task failed"))
+}
 
 /// Verifies the direct constructor stores a reusable predicate.
 #[test]
@@ -76,6 +100,14 @@ fn test_run_covers_propagating_and_catching_panic_paths() {
     assert!(matches!(
         catch_task.run_catching(&lock, panicking_task),
         Err(panic) if panic.phase() == PanicPhase::Task
+    ));
+    assert!(matches!(
+        catch_task.run_catching(&lock, coverage_task_failed as CoverageTask),
+        Ok(ExecutionOutcome::TaskFailed(_))
+    ));
+    assert!(matches!(
+        DclExecutor::new(coverage_second_check_false).run_catching(&lock, successful_task),
+        Ok(ExecutionOutcome::ConditionNotMet)
     ));
 
     let propagate_true = DclExecutor::new(|| true);
@@ -243,6 +275,44 @@ fn test_run_catching_preserves_success() {
     assert!(matches!(outcome, Ok(ExecutionOutcome::Success(7))));
 }
 
+#[test]
+fn test_run_catching_reports_task_error_and_second_check_rejection() {
+    let task_error =
+        DclExecutor::new(|| true).run_catching(&Mutex::new(()), || Err::<(), _>(io::Error::other("task error")));
+    assert!(matches!(task_error, Ok(ExecutionOutcome::TaskFailed(error)) if error.to_string() == "task error"));
+    let checks = Arc::new(AtomicUsize::new(0));
+    let reject_second = DclExecutor::new({
+        let checks = Arc::clone(&checks);
+        move || checks.fetch_add(1, Ordering::Relaxed) == 0
+    });
+    assert!(matches!(
+        reject_second.run_catching(&Mutex::new(()), || Ok::<(), io::Error>(())),
+        Ok(ExecutionOutcome::ConditionNotMet)
+    ));
+    assert_eq!(checks.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn test_run_catching_primary_predicate_panic_contains_discarded_panicking_payload() {
+    struct Cleanup;
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            std::panic::panic_any(PanicOnDrop);
+        }
+    }
+    let captured = Cleanup;
+    let outer = catch_unwind(AssertUnwindSafe(|| {
+        DclExecutor::new(|| panic!("primary predicate")).run_catching(&Mutex::new(()), move || {
+            drop(captured);
+            Ok::<(), io::Error>(())
+        })
+    }));
+    let outcome = outer.expect("secondary panic payload destructor must be contained");
+    assert!(
+        matches!(outcome, Err(info) if info.phase() == PanicPhase::InitialConditionCheck && info.message() == Some("primary predicate"))
+    );
+}
+
 /// Verifies panic capture classifies the initial condition check.
 #[test]
 fn test_run_captures_initial_condition_panic() {
@@ -370,6 +440,76 @@ fn test_run_captures_lock_release_panic() {
     ));
 }
 
+#[test]
+fn test_lock_release_panic_with_panicking_result_does_not_abort() {
+    run_test_in_subprocess(
+        "double_checked::dcl_executor_tests::test_lock_release_panic_with_panicking_result_does_not_abort",
+        Duration::from_secs(30),
+        || {
+            let result = DclExecutor::new(|| true).run_catching(&PanickingReleaseLock, || {
+                Ok::<PanicOnDrop, io::Error>(PanicOnDrop)
+            });
+            assert!(matches!(result, Err(info) if info.phase() == PanicPhase::LockRelease && info.message() == Some("lock release panic")));
+        },
+    ).expect("secondary result destructor panic must not abort child");
+}
+
+#[test]
+fn test_catching_locked_panics_with_panicking_task_are_contained() {
+    run_test_in_subprocess(
+        "double_checked::dcl_executor_tests::test_catching_locked_panics_with_panicking_task_are_contained",
+        Duration::from_secs(30),
+        || {
+            for phase in [
+                PanicPhase::LockAcquisition,
+                PanicPhase::SecondConditionCheck,
+                PanicPhase::LockRelease,
+            ] {
+                let checks = Arc::new(AtomicUsize::new(0));
+                let executor = DclExecutor::new({
+                    let checks = Arc::clone(&checks);
+                    move || match phase {
+                        PanicPhase::SecondConditionCheck if checks.fetch_add(1, Ordering::Relaxed) > 0 => {
+                            panic!("primary second check")
+                        }
+                        _ => true,
+                    }
+                });
+                let poisoned = Mutex::new(());
+                let result = match phase {
+                    PanicPhase::LockAcquisition => {
+                        let _ = catch_unwind(AssertUnwindSafe(|| {
+                            let _guard = poisoned.lock().unwrap();
+                            panic!("poison source");
+                        }));
+                        {
+                            let capture = PanicOnDrop;
+                            executor.run_catching(&poisoned, move || {
+                                let _ = &capture;
+                                Ok::<(), io::Error>(())
+                            })
+                        }
+                    }
+                    PanicPhase::SecondConditionCheck => {
+                        let capture = PanicOnDrop;
+                        executor.run_catching(&NoopLock, move || {
+                            let _ = &capture;
+                            Ok::<(), io::Error>(())
+                        })
+                    }
+                    PanicPhase::LockRelease => executor.run_catching(&PanickingReleaseLock, || Ok::<(), io::Error>(())),
+                    _ => unreachable!(),
+                };
+                assert!(matches!(result, Err(info) if info.phase() == phase));
+            }
+            let err = DclExecutor::new(|| true)
+                .run_catching(&PanickingReleaseLock, || Err::<(), PanicOnDropError>(PanicOnDropError));
+            assert!(matches!(err, Err(info) if info.phase() == PanicPhase::LockRelease));
+        },
+    )
+    .expect("DCL secondary cleanup panics must not abort");
+}
+
 /// Verifies disabling panic capture resumes unwinding through the caller.
 #[test]
 fn test_run_propagates_task_panic_without_catching() {
@@ -379,7 +519,8 @@ fn test_run_propagates_task_panic_without_catching() {
         let _: ExecutionOutcome<(), io::Error> = executor.run(&Mutex::new(()), || panic!("uncaught task panic"));
     }));
 
-    assert!(panic_result.is_err());
+    let payload = panic_result.expect_err("task panic should propagate");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"uncaught task panic"));
 }
 
 /// Verifies a built executor can be cloned independently of lock ownership.

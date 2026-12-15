@@ -56,3 +56,47 @@ fn test_lifecycle_outcome_non_panic_states_are_distinct() {
         other => panic!("expected task failure, got {other:?}"),
     }
 }
+
+#[test]
+fn test_lifecycle_outcome_value_traits() {
+    let values: [LifecycleOutcome<u8, u16, u32>; 5] = [
+        LifecycleOutcome::InitialConditionNotMet,
+        LifecycleOutcome::PrepareFailed(4),
+        LifecycleOutcome::TaskSucceeded {
+            value: 1,
+            commit: FinalizationOutcome::Succeeded,
+        },
+        LifecycleOutcome::SecondConditionNotMet {
+            rollback: FinalizationOutcome::Failed(3),
+        },
+        LifecycleOutcome::TaskFailed {
+            error: 2,
+            rollback: FinalizationOutcome::NotRequired,
+        },
+    ];
+    assert!(format!("{:?}", values[0]).contains("InitialConditionNotMet"));
+    assert_eq!(values[0].clone(), LifecycleOutcome::InitialConditionNotMet);
+    assert_eq!(values[1], LifecycleOutcome::PrepareFailed(4));
+    assert_eq!(
+        values[2],
+        LifecycleOutcome::TaskSucceeded {
+            value: 1,
+            commit: FinalizationOutcome::Succeeded
+        }
+    );
+    assert_eq!(
+        values[3],
+        LifecycleOutcome::SecondConditionNotMet {
+            rollback: FinalizationOutcome::Failed(3)
+        }
+    );
+    assert_eq!(
+        values[4],
+        LifecycleOutcome::TaskFailed {
+            error: 2,
+            rollback: FinalizationOutcome::NotRequired
+        }
+    );
+    fn assert_eq_trait<T: Eq>() {}
+    assert_eq_trait::<LifecycleOutcome<u8, u16, u32>>();
+}

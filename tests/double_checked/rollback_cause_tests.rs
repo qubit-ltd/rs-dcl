@@ -38,3 +38,19 @@ fn test_rollback_cause_task_failed_borrows_original_error() {
         _ => panic!("expected a task failure rollback cause"),
     }
 }
+
+#[test]
+fn test_rollback_cause_is_copy_and_clone() {
+    fn assert_copy<T: Copy>() {}
+    fn assert_clone<T: Clone>() {}
+    assert_copy::<RollbackCause<'static>>();
+    assert_clone::<RollbackCause<'static>>();
+    let cause = RollbackCause::ConditionNotMet;
+    let copied = cause;
+    fn clone_value<T: Clone>(value: &T) -> T {
+        value.clone()
+    }
+    let cloned = clone_value(&cause);
+    assert!(matches!(copied, RollbackCause::ConditionNotMet));
+    assert!(matches!(cloned, RollbackCause::ConditionNotMet));
+}

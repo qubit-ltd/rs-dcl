@@ -33,3 +33,14 @@ fn test_finalization_outcome_non_panic_states_are_distinct() {
         "failed finalization should remain distinguishable"
     );
 }
+
+#[test]
+fn test_finalization_outcome_value_traits() {
+    let value = FinalizationOutcome::Failed(7_u8);
+    assert_eq!(value.clone(), FinalizationOutcome::Failed(7));
+    assert_eq!(FinalizationOutcome::<u8>::NotRequired, FinalizationOutcome::NotRequired);
+    assert_eq!(FinalizationOutcome::<u8>::Succeeded, FinalizationOutcome::Succeeded);
+    fn assert_eq_trait<T: Eq>() {}
+    assert_eq_trait::<FinalizationOutcome<u8>>();
+    assert!(format!("{value:?}").contains("Failed"));
+}
