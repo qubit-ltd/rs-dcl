@@ -7,7 +7,6 @@ authors = ["Haixing Hu <starfish.hu@gmail.com>"]
 license = "Apache-2.0"
 repository = "https://github.com/qubit-ltd/rs-dcl"
 description = "Reusable double-checked lock executor for Rust lock abstractions"
-homepage = "https://github.com/qubit-ltd/rs-dcl"
 documentation = "https://docs.rs/qubit-dcl"
 readme = "README.md"
 keywords = ["lock", "double-checked", "executor", "concurrency"]
