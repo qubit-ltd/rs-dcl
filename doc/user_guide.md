@@ -3,7 +3,7 @@
 [中文](user_guide.zh_CN.md) · [README](../README.md) ·
 [API reference](https://docs.rs/qubit-dcl)
 
-This guide applies to qubit-dcl 0.13 and Rust 1.100.1 or later. It is for Rust
+This guide applies to qubit-dcl 0.14 and Rust 1.100.1 or later. It is for Rust
 developers who need a reusable synchronous policy for conditional work under
 contention, including work with a prepare/commit/rollback lifecycle.
 
@@ -95,7 +95,7 @@ The minimum application dependency is:
 
 ```toml
 [dependencies]
-qubit-dcl = "0.13"
+qubit-dcl = "0.14"
 ```
 
 This is enough for standard-library `AtomicBool` and `Mutex`. Add another crate
@@ -110,7 +110,7 @@ only when the application uses its API:
 
   ```toml
   [dependencies]
-  qubit-dcl = { version = "0.13", features = ["parking-lot"] }
+  qubit-dcl = { version = "0.14", features = ["parking-lot"] }
   parking_lot = "0.12"
   ```
 
