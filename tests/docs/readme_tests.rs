@@ -73,7 +73,9 @@ fn test_user_guides_document_gate_and_lock_contracts() {
 #[test]
 fn test_readme_dependency_versions_match_package_version() {
     let package_version = extract_package_version(CARGO_TOML).expect("Cargo.toml should contain a package version");
-    let expected = major_minor(package_version).expect("package version should contain major and minor components");
+    let package_major_minor =
+        major_minor(package_version).expect("package version should contain major and minor components");
+    let expected = format!("^{package_major_minor}");
 
     for readme in [README_EN, README_ZH] {
         let dependency_version =
@@ -100,7 +102,7 @@ fn test_bilingual_docs_match_manifest_package_and_lock_versions() {
     let rust = extract_table_value(&manifest, "package", "rust-version").expect("rust-version");
     let lock = find_dependency_spec(&manifest, "qubit-lock").expect("qubit-lock dependency");
     let lock = quoted_value(lock, "version").expect("qubit-lock version");
-    let package_major_minor = major_minor(package).unwrap();
+    let package_major_minor = format!("^{}", major_minor(package).unwrap());
 
     let installation_en = h2_section(README_EN, "Installation").expect("English README installation section");
     let installation_zh = h2_section(README_ZH, "安装").expect("Chinese README installation section");
@@ -156,6 +158,7 @@ fn test_readmes_document_qubit_ecosystem_links() {
 fn test_readmes_separate_minimal_and_optional_dependencies() {
     let manifest = source_manifest();
     let package_major_minor = major_minor(extract_package_version(&manifest).unwrap()).unwrap();
+    let package_major_minor = format!("^{package_major_minor}");
     for (readme, installation, optional) in [
         (README_EN, "Installation", "Optional Integrations"),
         (README_ZH, "安装", "可选集成"),
@@ -229,7 +232,8 @@ fn source_manifest() -> String {
 #[test]
 fn test_readmes_align_lock_feature_and_dependency_versions() {
     for readme in [README_EN, README_ZH] {
-        let package = major_minor(extract_package_version(CARGO_TOML).unwrap()).unwrap();
+        let package_major_minor = major_minor(extract_package_version(CARGO_TOML).unwrap()).unwrap();
+        let package = format!("^{package_major_minor}");
         assert!(readme.contains(&format!(
             "qubit-dcl = {{ version = \"{package}\", features = [\"parking-lot\"] }}"
         )));
